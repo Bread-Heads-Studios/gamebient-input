@@ -11,6 +11,9 @@ const BIT = {
 };
 const ALL_BITS = (1 << 9) - 1;
 const PROTOCOL_VERSION = 1;
+// Players a host may address with gx:input `player` (1-based); must match
+// src/players.rs MAX_PLAYERS.
+const MAX_PLAYERS = 4;
 const STICK_DEADZONE = 0.2;
 
 // Hosts allowed to drive this game over postMessage: the ColecoVision GX
@@ -29,26 +32,41 @@ const state = {
   host: null,            // { post(obj), origin, kind: 'window' | 'presentation' }
   hostHasControls: false,
   touch: 0,              // bits held on the overlay
-  hostBits: 0,           // bits held via gx:input
-  hostAx: 0, hostAy: 0,
-  padBits: 0,            // bits held on Gamepad API pads
-  padAx: 0, padAy: 0,
+  // Per player (0-based): what gx:input and browser gamepad n hold, and
+  // the taps latched for that player since Rust last took them. The touch
+  // overlay is player 0. The union of all of it is the canon single player.
+  players: Array.from({ length: MAX_PLAYERS }, () => ({
+    hostBits: 0, hostAx: 0, hostAy: 0,
+    padBits: 0, padAx: 0, padAy: 0,
+    prevPadBits: 0, padSeeded: false,
+    latched: 0,
+  })),
   latched: 0,
   commands: [],
   // Events posted before any host answered hello; flushed on the first
   // answer so `ready` and the boot state transitions are not lost.
   pendingEvents: [],
   overlay: null,
-  padSeeded: false,
-  prevPadBits: 0,
 };
 
 function originAllowed(origin) {
   return DEFAULT_HOST_RE.test(origin) || state.extraOrigins.includes(origin);
 }
 
-function latch(prevBits, nextBits) {
-  state.latched |= nextBits & ~prevBits & ALL_BITS;
+// A bit turning on latches for the union and for the player it came from.
+function latch(prevBits, nextBits, player = 0) {
+  const on = nextBits & ~prevBits & ALL_BITS;
+  state.latched |= on;
+  state.players[player].latched |= on;
+}
+
+// gx:input's optional `player` (1-based, default 1) as a 0-based slot, or
+// -1 for a value no slot answers to.
+export function gxInputPlayer(data) {
+  if (data.player === undefined || data.player === null) return 0;
+  const n = Number(data.player);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_PLAYERS) return -1;
+  return n - 1;
 }
 
 // --- Inbound messages -------------------------------------------------------
@@ -90,11 +108,14 @@ function handleMessage(data, reply) {
       return;
     }
     case 'gx:input': {
+      const p = gxInputPlayer(data);
+      if (p < 0) return;
+      const slot = state.players[p];
       const bits = (data.buttons | 0) & ALL_BITS;
-      latch(state.hostBits, bits);
-      state.hostBits = bits;
-      state.hostAx = clampAxis(data.ax);
-      state.hostAy = clampAxis(data.ay);
+      latch(slot.hostBits, bits, p);
+      slot.hostBits = bits;
+      slot.hostAx = clampAxis(data.ax);
+      slot.hostAy = clampAxis(data.ay);
       return;
     }
     case 'gx:set':
@@ -169,31 +190,43 @@ const PAD_BUTTON_BITS = {
   12: BIT.UP, 13: BIT.DOWN, 14: BIT.LEFT, 15: BIT.RIGHT,
 };
 
+// Browser pad n (in getGamepads order, skipping empty slots) is player n.
+// Pads past MAX_PLAYERS fold into the last slot, so the union (the canon
+// single player) still sees every pad.
 function pollGamepads() {
   if (typeof navigator.getGamepads !== 'function') return;
-  let bits = 0, ax = 0, ay = 0, any = false;
   let pads;
   try { pads = navigator.getGamepads(); } catch (_) { return; }
+  const seen = Array.from({ length: MAX_PLAYERS }, () => ({ any: false, bits: 0, ax: 0, ay: 0 }));
+  let n = 0;
   for (const gp of pads) {
     if (!gp) continue;
-    any = true;
+    const s = seen[Math.min(n, MAX_PLAYERS - 1)];
+    n += 1;
+    s.any = true;
     gp.buttons.forEach((b, i) => {
-      if (b && b.pressed && PAD_BUTTON_BITS[i]) bits |= PAD_BUTTON_BITS[i];
+      if (b && b.pressed && PAD_BUTTON_BITS[i]) s.bits |= PAD_BUTTON_BITS[i];
     });
     const x = gp.axes[0] || 0, y = gp.axes[1] || 0;
-    if (Math.abs(x) >= STICK_DEADZONE) ax += x;
+    if (Math.abs(x) >= STICK_DEADZONE) s.ax += x;
     // Browser Y is down-positive; GameInput.move_y is up-positive.
-    if (Math.abs(y) >= STICK_DEADZONE) ay -= y;
+    if (Math.abs(y) >= STICK_DEADZONE) s.ay -= y;
   }
-  if (!any) { state.padBits = 0; state.padAx = 0; state.padAy = 0; state.padSeeded = false; return; }
-  // First sight after a pad appears: don't turn a button held from the
-  // launching press into a fresh edge.
-  if (state.padSeeded) latch(state.prevPadBits, bits);
-  state.padSeeded = true;
-  state.prevPadBits = bits;
-  state.padBits = bits;
-  state.padAx = Math.max(-1, Math.min(1, ax));
-  state.padAy = Math.max(-1, Math.min(1, ay));
+  seen.forEach((s, p) => {
+    const slot = state.players[p];
+    if (!s.any) {
+      slot.padBits = 0; slot.padAx = 0; slot.padAy = 0; slot.padSeeded = false;
+      return;
+    }
+    // First sight after a pad appears: don't turn a button held from the
+    // launching press into a fresh edge.
+    if (slot.padSeeded) latch(slot.prevPadBits, s.bits, p);
+    slot.padSeeded = true;
+    slot.prevPadBits = s.bits;
+    slot.padBits = s.bits;
+    slot.padAx = Math.max(-1, Math.min(1, s.ax));
+    slot.padAy = Math.max(-1, Math.min(1, s.ay));
+  });
 }
 
 // --- Touch overlay --------------------------------------------------------------
@@ -415,9 +448,15 @@ export function gxInit(helloJson, extraOrigins) {
   }
 }
 
+const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+
+// --- The canon single player: the union of every source -------------------
+
 export function gxPollButtons() {
   pollGamepads();
-  return (state.touch | state.hostBits | state.padBits) & ALL_BITS;
+  let bits = state.touch;
+  for (const p of state.players) bits |= p.hostBits | p.padBits;
+  return bits & ALL_BITS;
 }
 
 export function gxTakeLatched() {
@@ -427,11 +466,38 @@ export function gxTakeLatched() {
 }
 
 export function gxAxisX() {
-  return Math.max(-1, Math.min(1, state.hostAx + state.padAx));
+  return clamp1(state.players.reduce((a, p) => a + p.hostAx + p.padAx, 0));
 }
 
 export function gxAxisY() {
-  return Math.max(-1, Math.min(1, state.hostAy + state.padAy));
+  return clamp1(state.players.reduce((a, p) => a + p.hostAy + p.padAy, 0));
+}
+
+// --- Per player (0-based): Rust's VirtualPlayers ---------------------------
+// Polled right after gxPollButtons each frame, which polls the pads.
+
+export function gxPollPlayerButtons(p) {
+  const slot = state.players[p];
+  if (!slot) return 0;
+  return ((p === 0 ? state.touch : 0) | slot.hostBits | slot.padBits) & ALL_BITS;
+}
+
+export function gxTakePlayerLatched(p) {
+  const slot = state.players[p];
+  if (!slot) return 0;
+  const l = slot.latched;
+  slot.latched = 0;
+  return l;
+}
+
+export function gxPlayerAxisX(p) {
+  const slot = state.players[p];
+  return slot ? clamp1(slot.hostAx + slot.padAx) : 0;
+}
+
+export function gxPlayerAxisY(p) {
+  const slot = state.players[p];
+  return slot ? clamp1(slot.hostAy + slot.padAy) : 0;
 }
 
 const MAX_PENDING_EVENTS = 64;

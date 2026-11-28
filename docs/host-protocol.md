@@ -22,7 +22,8 @@ Hosts must not assume the game is listening before its hello arrives: the game d
 { "type": "gx:hello", "v": 1,
   "name": "Gravestone Gauntlet",   // display name
   "aspect": "4:3",                 // the pinned size in lowest terms, e.g. "4:3", "1:1", "3:4" or "16:9"
-  "hasTouchControls": true }       // game can draw its own touch pad
+  "hasTouchControls": true,        // game can draw its own touch pad
+  "players": 2 }                   // simultaneous players it can split input between (absent = 1)
 
 { "type": "gx:event", "v": 1, "event": "ready" }                     // engine running
 { "type": "gx:event", "v": 1, "event": "state", "state": "Playing" } // States transition
@@ -51,7 +52,8 @@ Events are untrusted input to the host. Never award anything server-side from a 
 
 { "type": "gx:input", "v": 1,
   "buttons": 273,                  // bitmask, see below
-  "ax": 0.0, "ay": 0.0 }           // optional analog, -1..1, y up-positive
+  "ax": 0.0, "ay": 0.0,            // optional analog, -1..1, y up-positive
+  "player": 2 }                    // optional, 1-based, default 1 (see "Players")
 
 { "type": "gx:set", "v": 1, "paused": true }   // also "muted": true|false
 { "type": "gx:set", "v": 1, "seed": "<64 hex chars>" }   // server-issued seed for the next run
@@ -68,6 +70,24 @@ Events are untrusted input to the host. Never award anything server-side from a 
 `seed` is stored and consumed by the next run; a run that starts without one seeds itself and marks the replay `origin = local`. `run` carries the sealed replay of the run that just ended; hosts forward it to their verifier. The format is defined by the game template's `docs/replay-verification.md`.
 
 `gx:input` is a **state**, not an event: send the full held set whenever it changes (and it is fine to send it every frame). The game latches any bit that turns on between two of its frames, so a press shorter than a frame still counts. Send `buttons: 0` on blur or when the host stops relaying so nothing stays held.
+
+### Players
+
+A game's `gx:hello` carries `players`: how many simultaneous players it
+can split its input between (1 for a single-player game; absent in games
+built before this field, which means 1). A host with several controllers
+(a two-stick cabinet, two phones as pads) sends one `gx:input` state per
+controller, each with its own `player`, and keeps each player's state
+separately: the game holds one held set per player and latches each
+player's presses separately.
+
+- `player` is 1-based. Missing or `null` means player 1. A value that is
+  not an integer from 1 to 4 drops the message.
+- Every player's buttons also drive the game's single-player view (the
+  union), so a single-player game, or a menu, still answers any controller.
+- A game that splits uses player 1 for its keyboard's left half and its
+  touch overlay; a host that relays one controller and omits `player`
+  drives player 1.
 
 ### Button bits
 

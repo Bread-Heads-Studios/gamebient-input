@@ -18,6 +18,7 @@ use crate::host::{
     GxConfig, HostCommand, HostEvent, encode_event, encode_hello, parse_command, resolve_aspect,
 };
 use crate::input::{VirtualInput, collect_input};
+use crate::players::{MAX_PLAYERS, VirtualPlayers};
 
 #[wasm_bindgen(module = "/js/gx.js")]
 extern "C" {
@@ -41,6 +42,21 @@ extern "C" {
 
     #[wasm_bindgen(js_name = gxAxisY)]
     fn gx_axis_y() -> f32;
+
+    /// Player `p`'s (0-based) buttons: the host's `gx:input` for that
+    /// player, browser gamepad `p`, and the touch overlay for player 0.
+    #[wasm_bindgen(js_name = gxPollPlayerButtons)]
+    fn gx_poll_player_buttons(p: u32) -> u32;
+
+    /// Player `p`'s sub-frame taps since the previous take, then cleared.
+    #[wasm_bindgen(js_name = gxTakePlayerLatched)]
+    fn gx_take_player_latched(p: u32) -> u32;
+
+    #[wasm_bindgen(js_name = gxPlayerAxisX)]
+    fn gx_player_axis_x(p: u32) -> f32;
+
+    #[wasm_bindgen(js_name = gxPlayerAxisY)]
+    fn gx_player_axis_y(p: u32) -> f32;
 
     /// Posts a `gx:event` JSON string to the host that answered hello.
     #[wasm_bindgen(js_name = gxPostEvent)]
@@ -70,9 +86,10 @@ impl Plugin for WebPlugin {
         app.add_systems(Startup, init_web)
             .add_systems(
                 PreUpdate,
-                (poll_virtual, poll_commands)
+                (poll_virtual, poll_virtual_players, poll_commands)
                     .after(bevy::input::InputSystems)
-                    .before(collect_input),
+                    .before(collect_input)
+                    .before(crate::PlayerCollectSet),
             )
             .add_systems(Last, post_events);
     }
@@ -104,6 +121,16 @@ fn poll_virtual(mut virt: ResMut<VirtualInput>) {
     virt.set_held(Buttons(gx_poll_buttons()));
     virt.latched |= Buttons(gx_take_latched());
     virt.axis = Vec2::new(gx_axis_x(), gx_axis_y());
+}
+
+fn poll_virtual_players(mut players: ResMut<VirtualPlayers>) {
+    players.active = true;
+    for (p, v) in players.players.iter_mut().enumerate().take(MAX_PLAYERS) {
+        let p = p as u32;
+        v.set_held(Buttons(gx_poll_player_buttons(p)));
+        v.latched |= Buttons(gx_take_player_latched(p));
+        v.axis = Vec2::new(gx_player_axis_x(p), gx_player_axis_y(p));
+    }
 }
 
 fn poll_commands(mut out: MessageWriter<HostCommand>) {

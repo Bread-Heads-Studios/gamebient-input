@@ -50,6 +50,32 @@ fn apply_host_commands(mut cmds: MessageReader<HostCommand>, mut paused: ResMut<
 }
 ```
 
+## Two or more players at once
+
+The canon is one player: every key, pad and touch button drives the same
+`GameInput`. For couch co-op or versus, split the devices with
+`PlayerSplit` and read each player's input:
+
+```rust
+// Title screen: the players picked 2P.
+fn start_2p(mut split: ResMut<PlayerSplit>) {
+    split.players = 2;
+}
+
+// FixedUpdate sim: one TickInput per player.
+fn move_players(ticks: Res<TickPlayers>) {
+    let p1 = ticks.get(0);
+    let p2 = ticks.get(1);
+    if p2.primary_just_pressed { /* player 2 pressed A */ }
+}
+```
+
+- Split, the keyboard is halved (P1: WASD + Space / Z / F for A, Left Shift / X / G for B, plus Enter and Escape; P2: arrows + Period / Right Ctrl / Numpad 0 for A, Slash / Right Shift / Numpad . for B), gamepad *n* is player *n*, the touch overlay is player 1, and a host's `gx:input` with `"player": n` is player *n*.
+- `PlayerInputs` is the per-frame view (menus: "P2 press A to join"); `TickPlayers` the per-tick view, built from `PlayerAccumulators` exactly as `TickInput` is built from `InputAccumulator`, so a replay that records each player's held / latched / axis and writes them back into `PlayerAccumulators` in `TickInputSet::Feed` reproduces every edge. A game that skips ticks restores `PlayerTickFrames` as it restores `TickFrame`.
+- Unsplit (`players: 1`, the default), player 1 is the canon union bit for bit, so `TickPlayers::get(0)` is always safe to read.
+- Set `GxConfig::players` to the most players the game supports; `gx:hello` reports it so hosts know they may address player 2.
+- The canon union is unchanged by a split: it still answers every canon key and every pad (pause and menus keep working from any controller).
+
 ## Canvas policy
 
 The plugin reads your `Window` and records a `CanvasPolicy`:

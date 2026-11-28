@@ -81,6 +81,11 @@ pub struct GxConfig {
     pub tick_input: bool,
     /// No window, no web glue: for headless verifiers and tests.
     pub headless: bool,
+    /// Players the game can split the devices between (`players::PlayerSplit`
+    /// starts at 1 whatever this says; the game raises it when a mode is
+    /// picked). Reported in `gx:hello` as `players`, so a host knows it may
+    /// send `gx:input` with `"player": 2`. Default 1.
+    pub players: u8,
 }
 
 impl Default for GxConfig {
@@ -91,6 +96,7 @@ impl Default for GxConfig {
             extra_host_origins: Vec::new(),
             tick_input: false,
             headless: false,
+            players: 1,
         }
     }
 }
@@ -156,9 +162,10 @@ pub fn resolve_aspect(config: &GxConfig, policy: CanvasPolicy) -> String {
 /// Encodes the game's `gx:hello`.
 pub fn encode_hello(config: &GxConfig, aspect: &str, has_touch_controls: bool) -> String {
     format!(
-        "{{\"type\":\"gx:hello\",\"v\":{PROTOCOL_VERSION},\"name\":\"{}\",\"aspect\":\"{}\",\"hasTouchControls\":{has_touch_controls}}}",
+        "{{\"type\":\"gx:hello\",\"v\":{PROTOCOL_VERSION},\"name\":\"{}\",\"aspect\":\"{}\",\"hasTouchControls\":{has_touch_controls},\"players\":{}}}",
         json_escape(&config.name),
-        json_escape(aspect)
+        json_escape(aspect),
+        usize::from(config.players.max(1)).min(crate::players::MAX_PLAYERS)
     )
 }
 
@@ -321,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             encode_hello(&cfg, "3:4", true),
-            r#"{"type":"gx:hello","v":1,"name":"Pizza \"Rush\"","aspect":"3:4","hasTouchControls":true}"#
+            r#"{"type":"gx:hello","v":1,"name":"Pizza \"Rush\"","aspect":"3:4","hasTouchControls":true,"players":1}"#
         );
     }
 

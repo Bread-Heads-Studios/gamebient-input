@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { GX_PAD_BAND, gxComputeFit, gxCustomCommand } from './gx.js';
+import { GX_PAD_BAND, gxComputeFit, gxCustomCommand, gxInputPlayer } from './gx.js';
 
 const PHONE = { vw: 390, vh: 844 };
 const near = (a, b) => Math.abs(a - b) < 1e-3;
@@ -71,4 +71,14 @@ test('gx:custom becomes a custom:<name>:<json> command', () => {
   assert.equal(gxCustomCommand('run.restart', undefined), 'custom:run.restart:null');
   assert.equal(gxCustomCommand('Bad Name', {}), null);
   assert.equal(gxCustomCommand(42, {}), null);
+});
+
+test('gx:input player is 1-based, defaults to 1 and refuses what no slot answers', () => {
+  assert.equal(gxInputPlayer({}), 0);
+  assert.equal(gxInputPlayer({ player: 1 }), 0);
+  assert.equal(gxInputPlayer({ player: 2 }), 1);
+  assert.equal(gxInputPlayer({ player: 4 }), 3);
+  for (const player of [0, 5, 1.5, 'two', -1]) {
+    assert.equal(gxInputPlayer({ player }), -1, String(player));
+  }
 });

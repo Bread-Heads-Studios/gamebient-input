@@ -32,6 +32,7 @@ pub mod buttons;
 pub mod canvas;
 pub mod host;
 pub mod input;
+pub mod players;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -41,16 +42,25 @@ pub use buttons::{Buttons, Edges};
 pub use canvas::CanvasPolicy;
 pub use host::{GxConfig, HostCommand, HostEvent, StateEvents};
 pub use input::{GameInput, InputAccumulator, TickInput, TickInputSet, VirtualInput};
+pub use players::{
+    MAX_PLAYERS, PlayerAccumulators, PlayerInputs, PlayerSplit, PlayerTickFrames, TickPlayers,
+    VirtualPlayers,
+};
 
 pub mod prelude {
     pub use crate::{
         Buttons, CanvasPolicy, GameInput, GxConfig, GxInputPlugin, HostCommand, HostEvent,
-        StateEvents, TickInput, VirtualInput,
+        PlayerInputs, PlayerSplit, StateEvents, TickInput, TickPlayers, VirtualInput,
     };
 }
 
-/// Registers `GameInput` collection, the host protocol messages and (on
-/// wasm) the web glue.
+/// Ordering hook in `PreUpdate` for the per-player collectors: sources
+/// that fill [`VirtualInput`] / [`VirtualPlayers`] run before it.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlayerCollectSet;
+
+/// Registers `GameInput` collection, the per-player split
+/// ([`players`]), the host protocol messages and (on wasm) the web glue.
 #[derive(Debug, Clone, Default)]
 pub struct GxInputPlugin {
     pub config: GxConfig,
@@ -122,6 +132,25 @@ impl Plugin for GxInputPlugin {
                 PreUpdate,
                 input::collect_input.after(bevy::input::InputSystems),
             )
+            // Per-player split: before collect_input, which consumes the
+            // unioned virtual latch that player 1 may read.
+            .init_resource::<players::PlayerSplit>()
+            .init_resource::<players::VirtualPlayers>()
+            .init_resource::<players::PlayerInputs>()
+            .init_resource::<players::PlayerFrames>()
+            .configure_sets(
+                PreUpdate,
+                PlayerCollectSet
+                    .after(bevy::input::InputSystems)
+                    .before(input::collect_input),
+            )
+            .add_systems(
+                PreUpdate,
+                (
+                    players::collect_players.in_set(PlayerCollectSet),
+                    players::mirror_frame_union.after(input::collect_input),
+                ),
+            )
             .add_plugins(host::HostPlugin);
         if self.config.tick_input {
             app.init_resource::<input::InputAccumulator>()
@@ -140,6 +169,21 @@ impl Plugin for GxInputPlugin {
                 .add_systems(
                     FixedPreUpdate,
                     input::collect_tick_input.in_set(input::TickInputSet::Collect),
+                )
+                .init_resource::<players::PlayerAccumulators>()
+                .init_resource::<players::PlayerTickFrames>()
+                .init_resource::<players::TickPlayers>()
+                .add_systems(
+                    PreUpdate,
+                    players::accumulate_players
+                        .in_set(PlayerCollectSet)
+                        .before(players::collect_players),
+                )
+                .add_systems(
+                    FixedPreUpdate,
+                    players::collect_tick_players
+                        .in_set(input::TickInputSet::Collect)
+                        .after(input::collect_tick_input),
                 );
         }
         #[cfg(target_arch = "wasm32")]
